@@ -12,9 +12,15 @@ pub mod json_error;
 pub mod network;
 
 /// Build-time and runtime variable names for the Antigravity OAuth client. The package
-/// ships no client identity: builds and runtimes must supply both or OAuth fails closed.
+/// ships the public Antigravity identity as its fallback default when neither field is set.
 pub const CLIENT_ID_ENV: &str = "RPI_ANTIGRAVITY_OAUTH_CLIENT_ID";
 pub const CLIENT_SECRET_ENV: &str = "RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET";
+/// The public Antigravity OAuth client identity (an installed-app client, not a confidential
+/// secret), embedded so shipped builds can sign in out of the box; build-time and runtime
+/// variables still override per-field.
+pub const DEFAULT_CLIENT_ID: &str =
+    "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
+pub const DEFAULT_CLIENT_SECRET: &str = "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";
 pub const REDIRECT_URI: &str = "http://localhost:51121/oauth-callback";
 pub const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v1/userinfo?alt=json";
@@ -74,6 +80,7 @@ impl ClientSource {
         }
     }
     /// Build-time values win over runtime variables; empty or blank values count as unset.
+    /// Falls back to the embedded default client when neither field is set.
     pub fn resolve(self) -> Result<OAuthClient, String> {
         let pick = |build: Option<&str>, name: &str| {
             build
@@ -86,6 +93,10 @@ impl ClientSource {
             pick(self.build.secret, CLIENT_SECRET_ENV),
         ) {
             (Some(id), Some(secret)) => Ok(OAuthClient { id, secret }),
+            (None, None) => Ok(OAuthClient {
+                id: DEFAULT_CLIENT_ID.into(),
+                secret: DEFAULT_CLIENT_SECRET.into(),
+            }),
             _ => Err(format!(
                 "Antigravity OAuth is not configured: set {CLIENT_ID_ENV} and {CLIENT_SECRET_ENV} when building rpi-antigravity-auth, or export both in the runtime environment."
             )),

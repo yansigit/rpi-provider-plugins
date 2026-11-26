@@ -1,8 +1,9 @@
-//! The Antigravity OAuth client comes only from the build environment or the runtime
-//! environment; the crate ships no identity of its own. Every source is injected here,
-//! so these results are identical whether or not the variables were set at build time.
+//! The crate ships the public Antigravity OAuth identity as its compiled-in fallback,
+//! while build-time and runtime variables override it per field. Every source is injected
+//! here, so these results are identical whether or not the variables were set at build time.
 use rpi_antigravity_auth::auth::{
     self, Admission, BuildClient, ClientSource, CLIENT_ID_ENV, CLIENT_SECRET_ENV,
+    DEFAULT_CLIENT_ID, DEFAULT_CLIENT_SECRET,
 };
 use serde_json::json;
 use url::{form_urlencoded, Url};
@@ -141,23 +142,46 @@ async fn configured_client_is_sent_verbatim_in_the_exchange_request() {
 }
 
 #[test]
-fn unconfigured_login_fails_before_any_url_is_built() {
-    assert_eq!(
-        auth::authorize_with_entropy("", &[3; 32], unset(no_env))
-            .err()
-            .as_deref(),
-        Some(UNCONFIGURED)
-    );
-    assert_eq!(
-        auth::authorize("", unset(no_env)).err().as_deref(),
-        Some(UNCONFIGURED)
-    );
+fn unset_source_uses_the_embedded_default_client() {
+    assert_eq!(login_client_id(unset(no_env)).unwrap(), DEFAULT_CLIENT_ID);
+    let authorization = auth::authorize("", unset(no_env)).unwrap();
+    let url = Url::parse(&authorization.url).unwrap();
+    assert!(url
+        .query_pairs()
+        .any(|(key, value)| key == "client_id" && value == DEFAULT_CLIENT_ID));
 }
 
 #[tokio::test]
-async fn unconfigured_refresh_fails_without_sending_a_request() {
+async fn unset_source_sends_embedded_default_in_the_refresh_request() {
+    let port = script(
+        1_000.0,
+        &json!({
+            "trace": [],
+            "responses": [{"status": 200, "statusText": "OK", "json": {
+                "access_token": "access", "refresh_token": "rotated", "expires_in": 3600
+            }}]
+        }),
+    );
+    auth::refresh(&port, unset(no_env), "old-refresh")
+        .await
+        .unwrap();
+    let trace = port.trace.lock().unwrap();
+    let pairs = form_pairs(trace[0]["request"]["body"].as_str().unwrap());
+    assert!(pairs.contains(&("client_id".into(), DEFAULT_CLIENT_ID.into())));
+    assert!(pairs.contains(&("client_secret".into(), DEFAULT_CLIENT_SECRET.into())));
+}
+
+#[tokio::test]
+async fn partially_configured_refresh_fails_without_sending_a_request() {
     let port = script(1_000.0, &json!({"trace": [], "responses": []}));
-    let error = auth::refresh(&port, unset(no_env), "old-refresh")
+    let partial = ClientSource {
+        build: BuildClient {
+            id: Some(ID),
+            secret: None,
+        },
+        runtime: no_env,
+    };
+    let error = auth::refresh(&port, partial, "old-refresh")
         .await
         .unwrap_err();
     assert_eq!(error, UNCONFIGURED);
@@ -165,16 +189,16 @@ async fn unconfigured_refresh_fails_without_sending_a_request() {
 }
 
 #[tokio::test]
-async fn unconfigured_exchange_reports_the_error_without_sending_a_request() {
+async fn partially_configured_exchange_reports_the_error_without_sending_a_request() {
     let port = script(1_000.0, &json!({"trace": [], "responses": []}));
-    let result = auth::exchange(
-        &port,
-        &Open,
-        unset(no_env),
-        "code",
-        &state_for("project-one"),
-    )
-    .await;
+    let partial = ClientSource {
+        build: BuildClient {
+            id: Some(ID),
+            secret: None,
+        },
+        runtime: no_env,
+    };
+    let result = auth::exchange(&port, &Open, partial, "code", &state_for("project-one")).await;
     assert_eq!(result, json!({"type": "failed", "error": UNCONFIGURED}));
     assert!(port.trace.lock().unwrap().is_empty());
 }
@@ -249,12 +273,20 @@ fn empty_and_blank_values_count_as_unset() {
         runtime: runtime_env,
     };
     assert_eq!(login_client_id(fallback).unwrap(), "runtime-client.invalid");
-    let blank = ClientSource {
+    let all_blank = ClientSource {
+        build: BuildClient {
+            id: Some(""),
+            secret: Some("   "),
+        },
+        runtime: blank_env,
+    };
+    assert_eq!(login_client_id(all_blank).unwrap(), DEFAULT_CLIENT_ID);
+    let partial_blank = ClientSource {
         build: BuildClient {
             id: Some(""),
             secret: Some(SECRET),
         },
         runtime: blank_env,
     };
-    assert_eq!(login_client_id(blank), Err(UNCONFIGURED.into()));
+    assert_eq!(login_client_id(partial_blank), Err(UNCONFIGURED.into()));
 }
